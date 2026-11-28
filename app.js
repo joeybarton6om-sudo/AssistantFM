@@ -1584,7 +1584,9 @@ function filtrerTout() {
         }
         // Filtre genre : appliquer quand le genre du club géré est connu
         if (mode === "joueurs" && effectiveGender !== null && effectiveGender !== undefined) {
-            const personGender = person.gender;
+            const personGender = person.gender !== undefined && person.gender !== null
+                ? person.gender
+                : clubGenderMap.get(person.club_uid);
             if (personGender !== undefined && personGender !== null && String(personGender) !== String(effectiveGender)) return false;
         }
         if (mode === "staff") {
