@@ -1,6 +1,6 @@
 {
-  "version": "1.0.69-beta",
-  "date": "2026-11-28",
-  "url": "https://github.com/joeybarton6om-sudo/releases/releases/download/v1.0.69-beta/AssistantFM-27-Setup.exe",
-  "changelog": "- Version 1.0.69-beta : correction du filtre de genre dans la recherche de joueurs (déduction du genre depuis le club du joueur, les joueuses de clubs féminins ne s'affichent plus dans une partie masculine). Nouveau rendu visuel global (glassmorphism, halos, animations en cascade), thème clair commutable, mode focus sur la bulle active. Classements triés par rang. Correction du salaire dans les bulles joueurs. Recherche de staff optimisée. Corrections diverses."
+  "version": "1.0.70-beta",
+  "date": "2026-11-29",
+  "url": "https://github.com/joeybarton6om-sudo/releases/releases/download/v1.0.70-beta/AssistantFM-27-Setup.exe",
+  "changelog": "- Version 1.0.70-beta : fiabilisation du démarrage (gestion du port déjà utilisé par un processus zombie, fermeture sans blocage, délais réseau réduits) pour éviter les freezes et crashes au lancement. Correction du filtre de genre dans la recherche de joueurs. Nouveau rendu visuel global, thème clair commutable, mode focus. Classements triés par rang. Recherche de staff optimisée. Corrections diverses."
 }

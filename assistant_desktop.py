@@ -9,8 +9,8 @@ import subprocess
 from pathlib import Path
 
 # Version de l'application (mettre à jour à chaque release)
-APP_VERSION = "1.0.69-beta"
-APP_VERSION_DATE = "2026-11-28"
+APP_VERSION = "1.0.70-beta"
+APP_VERSION_DATE = "2026-11-29"
 # URL du fichier version.json (repo releases dédié)
 UPDATE_CHECK_URL = "https://raw.githubusercontent.com/joeybarton6om-sudo/releases/main/version.json"
 RELEASES_API_URL = "https://api.github.com/repos/joeybarton6om-sudo/releases/releases?per_page=100"
@@ -373,7 +373,7 @@ def serveur_repondu():
 
     host, port = server_host(), server_port()
     try:
-        with socket.create_connection((host, port), timeout=0.6):
+        with socket.create_connection((host, port), timeout=0.5):
             pass
     except OSError:
         return False
@@ -381,7 +381,7 @@ def serveur_repondu():
     # Vérification HTTP réelle : le port peut être ouvert par un processus zombie
     try:
         req = urllib.request.Request(f"http://{host}:{port}/", headers={"User-Agent": "AssistantFM/1.0"})
-        with urllib.request.urlopen(req, timeout=1.5) as response:
+        with urllib.request.urlopen(req, timeout=1.2) as response:
             return response.status == 200
     except Exception:
         return False
@@ -433,6 +433,18 @@ def main():
     port = server_port()
     url = f"http://{server_host()}:{port}/"
 
+    httpd = None
+    thread = None
+    for tentative in range(6):
+        try:
+            httpd = server.AssistantServer((server_host(), port), server.AssistantHandler)
+            break
+        except OSError:
+            # Port déjà occupé (instance précédente ou zombie) : réessayer brièvement.
+            if serveur_repondu():
+                deja_la = True
+                break
+            time.sleep(0.4)
     if deja_la:
         time.sleep(0.3)
         api.window = webview.create_window(
@@ -446,7 +458,9 @@ def main():
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(data_dir / "webview"), debug=False)
         return 0
 
-    httpd = server.AssistantServer((server_host(), port), server.AssistantHandler)
+    if httpd is None:
+        raise RuntimeError("Le port local est déjà utilisé par un autre processus qui ne répond pas.")
+
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     time.sleep(0.3)
@@ -461,9 +475,16 @@ def main():
         )
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(data_dir / "webview"), debug=False)
     finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join()
+        try:
+            httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        if thread is not None:
+            thread.join(timeout=5)
     return 0
 
 
