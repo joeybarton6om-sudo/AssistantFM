@@ -1,6 +1,6 @@
 {
-  "version": "1.0.70-beta",
-  "date": "2026-11-29",
-  "url": "https://github.com/joeybarton6om-sudo/releases/releases/download/v1.0.70-beta/AssistantFM-27-Setup.exe",
-  "changelog": "- Version 1.0.70-beta : fiabilisation du démarrage (gestion du port déjà utilisé par un processus zombie, fermeture sans blocage, délais réseau réduits) pour éviter les freezes et crashes au lancement. Correction du filtre de genre dans la recherche de joueurs. Nouveau rendu visuel global, thème clair commutable, mode focus. Classements triés par rang. Recherche de staff optimisée. Corrections diverses."
+  "version": "1.0.71-beta",
+  "date": "2026-12-03",
+  "url": "https://github.com/joeybarton6om-sudo/releases/releases/download/v1.0.71-beta/AssistantFM-27-Setup.exe",
+  "changelog": "- Version 1.0.71-beta : correction de l'erreur « Connexion au fichier des données interrompue : Failed to fetch » après extraction. L'extraction est désormais asynchrone (réponse immédiate, suivi par progression) : le serveur local ne bloque plus et les données se chargent correctement. Fiabilisation du démarrage. Correction du filtre de genre. Nouveau rendu visuel global, thème clair commutable, mode focus. Classements triés par rang. Recherche de staff optimisée. Corrections diverses."
 }

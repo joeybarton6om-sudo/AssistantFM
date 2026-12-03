@@ -1212,6 +1212,25 @@ async function extraireDepuisLeSite() {
         clearTimeout(suiviTimer);
         barre.removeAttribute("value");
         etape.textContent = "Chargement des données extraites dans l'application";
+        // L'extraction est asynchrone : on interroge /api/extract-status jusqu'à la fin.
+        let statutFinal = null;
+        for (let attente = 0; attente < 1800; attente++) {
+            try {
+                const urlStatut = new URL("/api/extract-status", window.location.href);
+                urlStatut.searchParams.set("id", id);
+                const rep = await fetch(urlStatut, { cache: "no-store" });
+                if (rep.ok) {
+                    const st = await rep.json();
+                    if (st && st.etape) etape.textContent = st.etape;
+                    if (st && st.error) throw new Error(st.error);
+                    if (st && st.done) { statutFinal = st; break; }
+                }
+            } catch (error) {
+                if (error.message && !/fetch/i.test(error.message)) throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        if (!statutFinal) throw new Error("L'extraction n'a pas terminé dans le délai imparti.");
         let dataResponse;
         let data;
         try {
@@ -1220,19 +1239,15 @@ async function extraireDepuisLeSite() {
                 throw new Error(`Extraction terminée, mais le fichier des données est inaccessible (HTTP ${dataResponse.status}).`);
             }
             const text = await dataResponse.text();
-            console.log("[Debug] Fetched players_data.json, first 500 chars:", text.substring(0, 500));
             data = JSON.parse(text);
         } catch (error) {
             throw new Error(`Connexion au fichier des données interrompue : ${error.message || String(error)}`);
-        }
-        if (!dataResponse.ok) {
-            throw new Error(`Extraction terminée, mais le fichier des données est inaccessible (HTTP ${dataResponse.status}).`);
         }
         if (!data || !Array.isArray(data.joueurs) || !Array.isArray(data.staff)) {
             throw new Error("Extraction terminée, mais le fichier des données des joueurs et du staff est invalide.");
         }
         afficherDonnees(data);
-        st.innerText = payload.message || `Extraction terminée ! Joueurs : ${rawData.joueurs.length} | Staff : ${rawData.staff.length}`;
+        st.innerText = statutFinal.message || `Extraction terminée ! Joueurs : ${rawData.joueurs.length} | Staff : ${rawData.staff.length}`;
         st.style.color = "#2ecc71";
         barre.value = 100;
         etape.textContent = "Extraction et chargement terminés";

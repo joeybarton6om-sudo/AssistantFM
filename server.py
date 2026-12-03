@@ -715,13 +715,97 @@ class AssistantHandler(BaseHTTPRequestHandler):
             with _EXTRACTION_STATUS_LOCK:
                 _EXTRACTION_STATUS[token] = {"etape": "Réception de la sauvegarde"}
         print(f"[DEBUG] POST /api/extract -> debut extraction fichier: {filename}, taille: {content_length} octets", flush=True)
+        # Lecture du fichier envoyé (rapide) puis lancement du parseur en arrière-plan
+        # pour ne pas bloquer le thread HTTP (sinon le navigateur perd la connexion).
         try:
-            self._extraire(filename, content_length, token)
-            print(f"[DEBUG] POST /api/extract -> extraction terminee avec succes", flush=True)
-        finally:
+            with tempfile.TemporaryDirectory(prefix="assistantfm_save_") as temporary_dir:
+                save_path = Path(temporary_dir) / filename
+                remaining = content_length
+                with save_path.open("wb") as save_file:
+                    while remaining:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            print(f"[DEBUG] _extraire -> envoi interrompu avant la fin", flush=True)
+                            self._json(400, {"error": "Envoi interrompu avant la fin de la sauvegarde."})
+                            return
+                        save_file.write(chunk)
+                        remaining -= len(chunk)
+                print(f"[DEBUG] _extraire -> fichier .fm recu completely", flush=True)
+                progress_path = str(Path(temporary_dir) / "progress.json")
+                environnement = os.environ.copy()
+                environnement["ASSISTANT_FM_PROGRESS_FILE"] = progress_path
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {
+                            "etape": "Démarrage du parseur",
+                            "progress_path": progress_path,
+                            "pending": True,
+                        }
+                threading.Thread(
+                    target=self._extraire_en_arriere_plan,
+                    args=(save_path, progress_path, environnement, token),
+                    daemon=True,
+                ).start()
+        except OSError as error:
+            print(f"[DEBUG] _extraire -> ERREUR: {type(error).__name__}: {error}", flush=True)
+            self._json(500, {"error": f"Erreur locale lors de l'extraction : {error}"})
+            return
+        # Réponse immédiate : le navigateur interroge /api/extract-status puis recharge les données.
+        self._json(202, {"message": "Extraction lancée.", "pending": True})
+
+    def _extraire_en_arriere_plan(self, save_path, progress_path, environnement, token):
+        try:
+            try:
+                result = _lancer_parseur(save_path, environnement)
+            except subprocess.TimeoutExpired:
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": "L'extraction a dépassé le délai maximal de 30 minutes."}
+                return
+            if result.returncode != 0:
+                details = result.stderr.strip() or result.stdout.strip()
+                if not details:
+                    if sys.platform == "win32" and result.returncode == 0xC0000142:
+                        details = (
+                            "Windows n'a pas pu démarrer le parseur "
+                            "(0xC0000142). Fermez toutes les fenêtres du serveur "
+                            "Assistant FM, puis relancez « Lancer Assistant FM.bat » "
+                            "et réessayez."
+                        )
+                    else:
+                        details = (
+                            "Le parseur s'est arrêté sans message "
+                            f"(code de sortie {result.returncode})."
+                        )
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": details[-4000:]}
+                return
+            data_path = Path(os.environ.get("ASSISTANT_FM_DATA_DIR", ROOT)) / "players_data.json"
+            try:
+                with data_path.open("r", encoding="utf-8") as data_file:
+                    data = json.load(data_file)
+                joueurs = len(data.get("joueurs", []))
+                staff = len(data.get("staff", []))
+            except (OSError, json.JSONDecodeError) as error:
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": f"Erreur locale lors de l'extraction : {error}"}
+                return
             if token:
                 with _EXTRACTION_STATUS_LOCK:
-                    _EXTRACTION_STATUS.pop(token, None)
+                    _EXTRACTION_STATUS[token] = {
+                        "etape": "Terminé",
+                        "done": True,
+                        "joueurs": joueurs,
+                        "staff": staff,
+                        "message": f"Extraction terminée ! Joueurs : {joueurs} | Staff : {staff}",
+                    }
+        finally:
+            try:
+                save_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             _EXTRACTION_LOCK.release()
 
     def _watcher_toggle(self):
