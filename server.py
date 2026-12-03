@@ -753,61 +753,6 @@ class AssistantHandler(BaseHTTPRequestHandler):
         # Réponse immédiate : le navigateur interroge /api/extract-status puis recharge les données.
         self._json(202, {"message": "Extraction lancée.", "pending": True})
 
-    def _extraire_en_arriere_plan(self, save_path, progress_path, environnement, token):
-        try:
-            try:
-                result = _lancer_parseur(save_path, environnement)
-            except subprocess.TimeoutExpired:
-                if token:
-                    with _EXTRACTION_STATUS_LOCK:
-                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": "L'extraction a dépassé le délai maximal de 30 minutes."}
-                return
-            if result.returncode != 0:
-                details = result.stderr.strip() or result.stdout.strip()
-                if not details:
-                    if sys.platform == "win32" and result.returncode == 0xC0000142:
-                        details = (
-                            "Windows n'a pas pu démarrer le parseur "
-                            "(0xC0000142). Fermez toutes les fenêtres du serveur "
-                            "Assistant FM, puis relancez « Lancer Assistant FM.bat » "
-                            "et réessayez."
-                        )
-                    else:
-                        details = (
-                            "Le parseur s'est arrêté sans message "
-                            f"(code de sortie {result.returncode})."
-                        )
-                if token:
-                    with _EXTRACTION_STATUS_LOCK:
-                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": details[-4000:]}
-                return
-            data_path = Path(os.environ.get("ASSISTANT_FM_DATA_DIR", ROOT)) / "players_data.json"
-            try:
-                with data_path.open("r", encoding="utf-8") as data_file:
-                    data = json.load(data_file)
-                joueurs = len(data.get("joueurs", []))
-                staff = len(data.get("staff", []))
-            except (OSError, json.JSONDecodeError) as error:
-                if token:
-                    with _EXTRACTION_STATUS_LOCK:
-                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": f"Erreur locale lors de l'extraction : {error}"}
-                return
-            if token:
-                with _EXTRACTION_STATUS_LOCK:
-                    _EXTRACTION_STATUS[token] = {
-                        "etape": "Terminé",
-                        "done": True,
-                        "joueurs": joueurs,
-                        "staff": staff,
-                        "message": f"Extraction terminée ! Joueurs : {joueurs} | Staff : {staff}",
-                    }
-        finally:
-            try:
-                save_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            _EXTRACTION_LOCK.release()
-
     def _watcher_toggle(self):
         try:
             taille = int(self.headers.get("Content-Length", "0"))
@@ -1090,35 +1035,52 @@ class AssistantHandler(BaseHTTPRequestHandler):
     def _extraire(self, filename, content_length, token):
         print(f"[DEBUG] _extraire -> debut, fichier: {filename}, taille attendue: {content_length} octets", flush=True)
         try:
-            with tempfile.TemporaryDirectory(prefix="assistantfm_save_") as temporary_dir:
-                save_path = Path(temporary_dir) / filename
-                remaining = content_length
-                with save_path.open("wb") as save_file:
-                    while remaining:
-                        chunk = self.rfile.read(min(1024 * 1024, remaining))
-                        if not chunk:
-                            print(f"[DEBUG] _extraire -> envoi interrompu avant la fin", flush=True)
-                            self._json(400, {"error": "Envoi interrompu avant la fin de la sauvegarde."})
-                            return
-                        save_file.write(chunk)
-                        remaining -= len(chunk)
-                print(f"[DEBUG] _extraire -> fichier .fm recu completely", flush=True)
+            temporary_dir = tempfile.mkdtemp(prefix="assistantfm_save_")
+            save_path = Path(temporary_dir) / filename
+            remaining = content_length
+            with save_path.open("wb") as save_file:
+                while remaining:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        print(f"[DEBUG] _extraire -> envoi interrompu avant la fin", flush=True)
+                        import shutil
+                        shutil.rmtree(temporary_dir, ignore_errors=True)
+                        self._json(400, {"error": "Envoi interrompu avant la fin de la sauvegarde."})
+                        return
+                    save_file.write(chunk)
+                    remaining -= len(chunk)
+            print(f"[DEBUG] _extraire -> fichier .fm recu completely", flush=True)
 
-                progress_path = str(Path(temporary_dir) / "progress.json")
+            progress_path = str(Path(temporary_dir) / "progress.json")
+            if token:
+                with _EXTRACTION_STATUS_LOCK:
+                    _EXTRACTION_STATUS[token] = {
+                        "etape": "Démarrage du parseur",
+                        "progress_path": progress_path,
+                        "pending": True,
+                    }
+            environment = os.environ.copy()
+            environment["ASSISTANT_FM_PROGRESS_FILE"] = progress_path
+            threading.Thread(
+                target=self._extraire_en_arriere_plan,
+                args=(save_path, progress_path, environment, token, temporary_dir),
+                daemon=True,
+            ).start()
+            self._json(202, {"message": "Extraction lancée.", "pending": True})
+        except (OSError, json.JSONDecodeError) as error:
+            print(f"[DEBUG] _extraire -> ERREUR: {type(error).__name__}: {error}", flush=True)
+            self._json(500, {"error": f"Erreur locale lors de l'extraction : {error}"})
+
+    def _extraire_en_arriere_plan(self, save_path, progress_path, environment, token, temporary_dir):
+        import shutil
+        try:
+            try:
+                result = _lancer_parseur(save_path, environment)
+            except subprocess.TimeoutExpired:
                 if token:
                     with _EXTRACTION_STATUS_LOCK:
-                        _EXTRACTION_STATUS[token] = {
-                            "etape": "Démarrage du parseur",
-                            "progress_path": progress_path,
-                        }
-                environment = os.environ.copy()
-                environment["ASSISTANT_FM_PROGRESS_FILE"] = progress_path
-                try:
-                    result = _lancer_parseur(save_path, environment)
-                except subprocess.TimeoutExpired:
-                    self._json(504, {"error": "L'extraction a dépassé le délai maximal de 30 minutes."})
-                    return
-
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": "L'extraction a dépassé le délai maximal de 30 minutes."}
+                return
             if result.returncode != 0:
                 details = result.stderr.strip() or result.stdout.strip()
                 if not details:
@@ -1134,28 +1096,37 @@ class AssistantHandler(BaseHTTPRequestHandler):
                             "Le parseur s'est arrêté sans message "
                             f"(code de sortie {result.returncode})."
                         )
-                self._json(500, {"error": details[-4000:]})
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": details[-4000:]}
                 return
-
             data_path = Path(os.environ.get("ASSISTANT_FM_DATA_DIR", ROOT)) / "players_data.json"
-            print(f"[DEBUG] _extraire -> lecture players_data.json: {data_path}, existe: {data_path.is_file()}, taille: {data_path.stat().st_size if data_path.is_file() else 'N/A'} octets", flush=True)
-            with data_path.open("r", encoding="utf-8") as data_file:
-                data = json.load(data_file)
-            print(f"[DEBUG] _extraire -> players_data.json lu avec succes: {len(data.get('joueurs', []))} joueurs, {len(data.get('staff', []))} staff", flush=True)
-            self._json(
-                200,
-                {
-                    "message": (
-                        f"Extraction terminée ! Joueurs : {len(data.get('joueurs', []))} "
-                        f"| Staff : {len(data.get('staff', []))}"
-                    ),
-                    "joueurs": len(data.get("joueurs", [])),
-                    "staff": len(data.get("staff", [])),
-                },
-            )
-        except (OSError, json.JSONDecodeError) as error:
-            print(f"[DEBUG] _extraire -> ERREUR: {type(error).__name__}: {error}", flush=True)
-            self._json(500, {"error": f"Erreur locale lors de l'extraction : {error}"})
+            try:
+                with data_path.open("r", encoding="utf-8") as data_file:
+                    data = json.load(data_file)
+                joueurs = len(data.get("joueurs", []))
+                staff = len(data.get("staff", []))
+            except (OSError, json.JSONDecodeError) as error:
+                if token:
+                    with _EXTRACTION_STATUS_LOCK:
+                        _EXTRACTION_STATUS[token] = {"etape": "Erreur", "error": f"Erreur locale lors de l'extraction : {error}"}
+                return
+            if token:
+                with _EXTRACTION_STATUS_LOCK:
+                    _EXTRACTION_STATUS[token] = {
+                        "etape": "Terminé",
+                        "done": True,
+                        "joueurs": joueurs,
+                        "staff": staff,
+                        "message": f"Extraction terminée ! Joueurs : {joueurs} | Staff : {staff}",
+                    }
+        finally:
+            try:
+                save_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            shutil.rmtree(temporary_dir, ignore_errors=True)
+            _EXTRACTION_LOCK.release()
 
 
 def main():
