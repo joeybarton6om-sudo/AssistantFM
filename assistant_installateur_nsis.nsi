@@ -12,7 +12,7 @@ Unicode true
 !endif
 
 ; --- Version / Date ---
-!define VERSION "1.0.72-beta"
+!define VERSION "1.0.73-beta"
 !define VERSION_DATE "2026-12-03"
 !define APP_NAME "Assistant FM"
 
